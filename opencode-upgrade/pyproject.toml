@@ -1,0 +1,13 @@
+[project]
+name = "opencode-upgrade"
+version = "0.3.0"
+description = "Upgrade opencode-desktop on Arch Linux"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+opencode-upgrade = "opencode_upgrade:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

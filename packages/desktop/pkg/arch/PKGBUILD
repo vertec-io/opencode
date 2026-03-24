@@ -1,0 +1,34 @@
+# Maintainer: OpenCode <support@opencode.ai>
+pkgname=opencode-desktop-bin
+pkgver=1.1.60
+pkgrel=1
+pkgdesc="OpenCode desktop client"
+arch=('x86_64' 'aarch64')
+url="https://opencode.ai"
+license=('MIT')
+provides=('opencode-desktop' 'opencode')
+conflicts=('opencode-desktop' 'opencode' 'opencode-bin')
+depends=('gtk3' 'webkit2gtk-4.1' 'hicolor-icon-theme' 'gst-plugins-good')
+options=('!strip' '!debug')
+
+source=("LICENSE::https://raw.githubusercontent.com/anomalyco/opencode/v${pkgver}/LICENSE")
+source_x86_64=("opencode-desktop-${pkgver}-linux-amd64.deb::https://github.com/anomalyco/opencode/releases/download/v${pkgver}/opencode-desktop-linux-amd64.deb")
+source_aarch64=("opencode-desktop-${pkgver}-linux-arm64.deb::https://github.com/anomalyco/opencode/releases/download/v${pkgver}/opencode-desktop-linux-arm64.deb")
+sha256sums=('SKIP')
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  local debfile
+  case "$CARCH" in
+    x86_64) debfile="opencode-desktop-${pkgver}-linux-amd64.deb" ;;
+    aarch64) debfile="opencode-desktop-${pkgver}-linux-arm64.deb" ;;
+  esac
+
+  bsdtar -xf "${srcdir}/${debfile}" -C "${srcdir}" data.tar.gz control.tar.gz
+  bsdtar -xf "${srcdir}/data.tar.gz" -C "${pkgdir}"
+  install -Dm644 "${srcdir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+
+  # Create opencode symlink to opencode-cli
+  ln -s opencode-cli "${pkgdir}/usr/bin/opencode"
+}
