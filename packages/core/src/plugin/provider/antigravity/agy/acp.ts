@@ -7,6 +7,7 @@ import type {
   SessionConfigOption,
   SessionModeState,
 } from "@agentclientprotocol/sdk"
+import { AntigravityHarness } from "../tools/harness.js"
 import { AntigravityError } from "./errors.js"
 import { AntigravityIO } from "./io.js"
 
@@ -14,6 +15,14 @@ const START_TIMEOUT_MS = 60_000
 // With a saved sign-in `authenticate` returns at once. Without one it waits for a browser that never opens.
 const AUTHENTICATE_TIMEOUT_MS = 15_000
 const EXIT_WAIT_MS = 1_000
+// The oldest agy verified to run the harness agent
+const MINIMUM_VERSION = "1.5.28"
+
+const outdated = (found: string, cause?: unknown) =>
+  new Error(
+    `OpenCode needs Antigravity CLI (agy) ${MINIMUM_VERSION} or newer, but ${found}. Update agy, then try again.`,
+    { cause },
+  )
 
 export interface Connection {
   readonly command: readonly string[]
@@ -73,7 +82,7 @@ export async function connect(input: {
   const { ClientSideConnection, ndJsonStream } = await import("@agentclientprotocol/sdk")
   const agy = await AntigravityIO.start({
     command: input.connection.command,
-    args: ["acp"],
+    args: ["acp", ...(await AntigravityHarness.args())],
     cwd: input.cwd,
     env: input.connection.env,
   })
@@ -114,8 +123,16 @@ export async function connect(input: {
     "Antigravity CLI did not start within 60 seconds",
   ).catch(async (error: unknown) => {
     await agy.kill()
+    // An agy too old to know the harness agent's flags stops before it can name its version.
+    if (/flag provided but not defined|unknown (?:flag|argument|option)/i.test(agy.stderr()))
+      throw outdated("this one does not accept the flags OpenCode starts it with", error)
     throw AntigravityError.from(error)
   })
+  const version = init.agentInfo?.version
+  if (version && version.localeCompare(MINIMUM_VERSION, undefined, { numeric: true }) < 0) {
+    await agy.kill()
+    throw outdated(`version ${version} is installed`)
+  }
   return { agent, init, alive, exited, kill: agy.kill }
 }
 
@@ -146,12 +163,15 @@ export async function open(
     readonly resume?: string
   },
 ): Promise<SessionState> {
+  const antigravity = {
+    ...(input.system && appendsSystemPrompt(agy.init) ? { systemPrompt: { append: input.system } } : {}),
+    // Otherwise agy saves MCP tool schemas to files and expects its own file tool, which it lacks, to read them.
+    ...(input.mcpServers.length > 0 ? { eagerMcpServers: input.mcpServers.map((server) => server.name) } : {}),
+  }
   const params = {
     cwd: input.cwd,
     mcpServers: input.mcpServers,
-    ...(input.system && appendsSystemPrompt(agy.init)
-      ? { _meta: { antigravity: { systemPrompt: { append: input.system } } } }
-      : {}),
+    ...(Object.keys(antigravity).length > 0 ? { _meta: { antigravity } } : {}),
   }
   const state = (sessionID: string, resumed: boolean, opened: Opened): SessionState => ({
     sessionID,

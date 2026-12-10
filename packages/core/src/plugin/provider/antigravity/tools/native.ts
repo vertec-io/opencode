@@ -20,6 +20,17 @@ export interface Call {
   readonly status: ToolCallStatus
 }
 
+// What agy's own file, shell, search and web tools are
+const OWN_KINDS = new Set<ToolKind>(["read", "edit", "delete", "move", "execute", "search", "fetch"])
+// agy keeps these whatever its agent's tool list says.
+const KEPT_TOOLS = /\b(?:list_resources|read_resource|manage_task)\b/
+
+// Whether the call is one of the tools agy's harness agent leaves out. MCP tools of the user's agy profile are not.
+export function isOwnTool(call: Call) {
+  if (call.opencode || !OWN_KINDS.has(call.kind) || KEPT_TOOLS.test(call.title)) return false
+  return typeof call.input.ServerName !== "string" && !/^(?:(?:Run |Running )?mcp_|MCP Tool )/.test(call.title.trim())
+}
+
 export const isDone = (call: Call) => call.status === "completed" || call.status === "failed"
 
 // An update only carries the fields that changed.

@@ -18,13 +18,16 @@ export function convert(
   const content: CallToolResult["content"] = []
   const text = (value: string) => content.push({ type: "text", text: value })
   const file = (mediaType: string, data: LanguageModelV3FilePart["data"]) => {
-    if (mediaType.startsWith("image/") && !(data instanceof URL))
+    if (data instanceof URL) return text(data.href)
+    const base64 = () => (typeof data === "string" ? data : Buffer.from(data).toString("base64"))
+    if (mediaType.startsWith("image/")) return content.push({ type: "image", mimeType: mediaType, data: base64() })
+    // agy passes an embedded PDF to the model.
+    if (mediaType === "application/pdf")
       return content.push({
-        type: "image",
-        mimeType: mediaType,
-        data: typeof data === "string" ? data : Buffer.from(data).toString("base64"),
+        type: "resource",
+        resource: { uri: "file:///attachment.pdf", mimeType: mediaType, blob: base64() },
       })
-    return text(data instanceof URL ? data.href : `[A ${mediaType} attachment was left out of this result.]`)
+    return text(`[A ${mediaType} attachment was left out of this result.]`)
   }
   switch (output.type) {
     case "text":

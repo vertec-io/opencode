@@ -12,6 +12,7 @@ import { AgentSideConnection, ndJsonStream, RequestError } from "@agentclientpro
 import type {
   McpServer,
   PlanEntry,
+  PromptResponse,
   SessionConfigOption,
   SessionUpdate,
   StopReason,
@@ -44,8 +45,15 @@ export type Event =
 
 export type Scenario = {
   auth?: "ok" | "required" | "harness_unreachable"
-  models?: { id: string; name: string; thoughtLevels?: string[] }[]
+  /** A model's `contextWindow` is sent in a usage_update, as agy does, when it is selected and differs from before. */
+  models?: { id: string; name: string; thoughtLevels?: string[]; contextWindow?: number }[]
   defaultModel?: string
+  /** The version agy reports */
+  version?: string
+  /** How long after its response a usage_update with a context window is sent */
+  usageDelayMs?: number
+  /** true holds the new session's context window back until the first model switch. */
+  lateFirstUsage?: boolean
   /** true sends the unstable `models` field as well as the model config option; "only" sends it instead. */
   useModelsField?: boolean | "only"
   /** false omits the session/resume capability, leaving session/load. */
@@ -53,6 +61,8 @@ export type Scenario = {
   turns?: {
     events?: Event[]
     stopReason?: StopReason
+    /** The token counts of the prompt response, which agy sums over the turn's model calls. */
+    usage?: PromptResponse["usage"]
     error?: { code: number; message: string; data?: unknown }
   }[]
 }
@@ -93,6 +103,7 @@ async function main() {
   const sessions = new Map<string, Session>()
   let prompts = 0
   let mcpCalls = 0
+  let held: (() => Promise<void>) | undefined
 
   const stream = ndJsonStream(
     new WritableStream<Uint8Array>({
@@ -124,6 +135,15 @@ async function main() {
           throw new RequestError(-32603, "Internal error", {
             details: "Failed to connect to the local harness at 127.0.0.1: connection refused",
           })
+      }
+
+      // After the response, as agy does.
+      function reportWindow(sessionId: string, session: Session, previous?: number) {
+        const size = models.find((item) => item.id === session.model)?.contextWindow
+        if (size === undefined || size === previous) return
+        const report = () => send(sessionId, { sessionUpdate: "usage_update", used: 0, size })
+        if (scenario.lateFirstUsage && previous === undefined) return void (held = report)
+        setTimeout(() => void report(), scenario.usageDelayMs ?? 5)
       }
 
       function openSession(sessionId: string, params: { cwd: string; mcpServers?: McpServer[] }) {
@@ -345,7 +365,7 @@ async function main() {
             mcpCapabilities: { http: true },
             _meta: { antigravity: { tier: "free", systemPrompt: { append: true }, autoReview: true } },
           },
-          agentInfo: { name: "Antigravity ACP Server", version: "1.5.28" },
+          agentInfo: { name: "Antigravity ACP Server", version: scenario.version ?? "1.5.28" },
           authMethods: [
             { id: "oauth-personal", name: "Log in with Google" },
             { id: "oauth-business", name: "Log in with Google Cloud" },
@@ -358,7 +378,9 @@ async function main() {
           requireAuth()
           const sessionId = `fake-session-${crypto.randomUUID()}`
           log({ event: "session", sessionId, cwd: params.cwd })
-          return { sessionId, ...sessionState(openSession(sessionId, params)) }
+          const session = openSession(sessionId, params)
+          reportWindow(sessionId, session)
+          return { sessionId, ...sessionState(session) }
         },
         loadSession: async (params) => {
           requireAuth()
@@ -370,10 +392,18 @@ async function main() {
           requireAuth()
           return sessionState(openSession(params.sessionId, params))
         },
-        setSessionConfigOption: (params) => {
+        setSessionConfigOption: async (params) => {
+          if (params.configId === "model") {
+            await held?.()
+            held = undefined
+          }
           const session = requireSession(params.sessionId)
           const option = configOptions(session).find((item) => item.id === params.configId)
-          if (params.configId === "model") setModel(session, String(params.value))
+          if (params.configId === "model") {
+            const previous = models.find((item) => item.id === session.model)?.contextWindow
+            setModel(session, String(params.value))
+            reportWindow(params.sessionId, session, previous)
+          }
           if (params.configId !== "model") {
             if (
               option?.type !== "select" ||
@@ -402,7 +432,7 @@ async function main() {
           }
           if (controller.signal.aborted) return { stopReason: "cancelled" }
           if (turn?.error) throw new RequestError(turn.error.code, turn.error.message, turn.error.data)
-          return { stopReason: turn?.stopReason ?? "end_turn" }
+          return { stopReason: turn?.stopReason ?? "end_turn", ...(turn?.usage ? { usage: turn.usage } : {}) }
         },
         cancel: (params) => sessions.get(params.sessionId)?.prompt?.abort(),
         closeSession: (params) => {

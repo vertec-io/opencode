@@ -1,4 +1,5 @@
 import type { LanguageModelV3Prompt } from "@ai-sdk/provider"
+import { AIError } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
 import { Environment } from "@opencode/core/environment/index"
 import { Integration } from "@opencode/core/integration"
@@ -116,7 +117,9 @@ describe("AntigravityAgentPlugin", () => {
 
   it.live("starts with the saved list without running agy", () =>
     Effect.gen(function* () {
-      yield* (yield* storage).set("models", { models: [{ id: "saved", name: "Saved", efforts: ["high"] }] })
+      yield* (yield* storage).set("models", {
+        models: [{ id: "saved", name: "Saved", efforts: ["high"], contextWindow: 200_000 }],
+      })
       yield* TestAgy.connect
       const agy = yield* TestAgy.fake()
       const io = counted(agy.io)
@@ -203,6 +206,20 @@ describe("AntigravityAgentPlugin errors", () => {
       const model = yield* TestAgy.languageModel()
       const error = yield* TestAgy.step(model, TestAgy.prompt("hi")).pipe(Effect.flip)
       expect(String(error.cause)).toContain("Its local runtime may be unreachable")
+    }),
+  )
+
+  it.live("a rate limited prompt fails as spent quota, which is not retried", () =>
+    Effect.gen(function* () {
+      const agy = yield* TestAgy.fake({
+        turns: [{ error: { code: -32603, message: "Internal error", data: "429 RESOURCE_EXHAUSTED" } }],
+      })
+      yield* TestAgy.addPlugin(agy.io)
+      const error = yield* TestAgy.step(yield* TestAgy.languageModel(), TestAgy.prompt("one")).pipe(Effect.flip)
+      expect(error.cause).toBeInstanceOf(AIError)
+      expect(error.cause).toMatchObject({
+        reason: { _tag: "QuotaExceeded", message: "Antigravity: Internal error: 429 RESOURCE_EXHAUSTED" },
+      })
     }),
   )
 
@@ -358,7 +375,7 @@ describe("AntigravityAgentPlugin chat", () => {
         turns: [
           {
             events: [
-              { type: "native_tool", id: "n1", title: "Run command", kind: "execute", finish: false },
+              { type: "native_tool", id: "n1", title: "Run command", kind: "other", finish: false },
               { type: "mcp_tool", name: "lookup", arguments: { key: "a" } },
               { type: "finish_tool", id: "n1", output: "exit 1", status: "failed" },
               { type: "text", text: "done" },
@@ -485,7 +502,7 @@ describe("AntigravityAgentPlugin chat", () => {
   it.live("side calls run without tools and save nothing", () =>
     Effect.gen(function* () {
       const agy = yield* TestAgy.fake({
-        turns: [{ events: [{ type: "native_tool", id: "n1", title: "Run", kind: "execute", permission: true }] }],
+        turns: [{ events: [{ type: "native_tool", id: "n1", title: "Run", kind: "other", permission: true }] }],
       })
       yield* TestAgy.addPlugin(agy.io)
       const model = yield* TestAgy.languageModel()

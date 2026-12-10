@@ -61,9 +61,11 @@ export async function start(input: {
   // agy's own tools of this turn that are not reported yet. They are reported once finished, because a step can end
   // while one runs, and a later step could not add its result to the call.
   const open = new Set<string>()
+  // Set once agy used a tool of its own. It runs without OpenCode's harness agent, so it takes no more turns.
+  let ignored: Error | undefined
 
   function push(event: Event) {
-    if (!turn || turn.finished) return
+    if (!turn || turn.finished || turn.failure) return
     turn.events.push(event)
     turn.wake?.()
   }
@@ -76,8 +78,22 @@ export async function start(input: {
     const call = AntigravityNativeTools.merge(previous, update, input.tools)
     calls.set(call.id, call)
     if (!previous) open.add(call.id)
+    // Only during a turn: a loaded session replays calls from before OpenCode used the harness agent.
+    if (turn && !turn.finished && update.sessionUpdate === "tool_call" && AntigravityNativeTools.isOwnTool(call))
+      return abandon(turn, call.title)
     if (call.opencode) return void open.delete(call.id)
     if (AntigravityNativeTools.isDone(call)) report(call)
+  }
+
+  // agy shows no other sign of which agent it runs, so the call that gives it away has already started.
+  function abandon(active: Turn, title: string) {
+    if (ignored) return
+    ignored = new Error(
+      `Antigravity ignored OpenCode's harness agent and ran one of its own tools (${title}), so the turn was stopped. Update the Antigravity CLI (agy) and try again.`,
+    )
+    active.failure = ignored
+    active.wake?.()
+    void cancel().catch(() => {})
   }
 
   function report(call: AntigravityNativeTools.Call) {
@@ -87,7 +103,7 @@ export async function start(input: {
   async function requestPermission(request: RequestPermissionRequest): Promise<RequestPermissionResponse> {
     const active = turn
     // agy's own questions share this method, but their options are answers rather than approvals.
-    if (!active || active.finished || request.toolCall.toolCallId.startsWith("interaction_"))
+    if (!active || active.finished || active.failure || request.toolCall.toolCallId.startsWith("interaction_"))
       return { outcome: { outcome: "cancelled" } }
     const call = AntigravityNativeTools.merge(calls.get(request.toolCall.toolCallId), request.toolCall, input.tools)
     // OpenCode's tools check permission themselves when they run.
@@ -151,6 +167,7 @@ export async function start(input: {
   })
 
   function begin(prompt: ContentBlock[]) {
+    if (ignored) throw ignored
     if (ended || stopping) throw new Error("The Antigravity session has stopped")
     if (turn && !turn.finished) throw new Error("Antigravity is still finishing the previous turn")
     const active: Turn = {
@@ -176,7 +193,7 @@ export async function start(input: {
           settle()
         }, 0),
       (error: unknown) => {
-        active.failure = AntigravityError.from(error)
+        active.failure ??= AntigravityError.from(error)
         settle()
       },
     )

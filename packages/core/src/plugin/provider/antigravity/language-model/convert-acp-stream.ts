@@ -1,17 +1,17 @@
 export * as ConvertAcpStream from "./convert-acp-stream.js"
 
-import type { LanguageModelV3StreamPart, LanguageModelV3Usage } from "@ai-sdk/provider"
-import type { PromptResponse } from "@agentclientprotocol/sdk"
+import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import { AIError, QuotaExceededError } from "@opencode/ai/effect"
 import type { AntigravitySession } from "../agy/session.js"
 import { AntigravityNativeTools } from "../tools/native.js"
+import { AntigravityUsage } from "./usage.js"
 
 // Turns one step of an agy turn into stream parts. agy's own tools are already run, so they are provider-executed.
 export function make() {
   const prefix = crypto.randomUUID()
   let blocks = 0
   let block: { type: "text" | "reasoning"; id: string; message: string | undefined } | undefined
-  let context: number | undefined
+  const usage = AntigravityUsage.make()
 
   function close(): LanguageModelV3StreamPart[] {
     if (!block) return []
@@ -32,30 +32,10 @@ export function make() {
     return parts
   }
 
-  function usage(response?: PromptResponse): LanguageModelV3Usage {
-    const reported = response?.usage
-    const input = reported?.inputTokens ?? context
-    const cached = reported?.cachedReadTokens ?? undefined
-    const reasoning = reported?.thoughtTokens ?? undefined
-    return {
-      inputTokens: {
-        total: input,
-        noCache: input === undefined ? undefined : Math.max(0, input - (cached ?? 0)),
-        cacheRead: cached,
-        cacheWrite: reported?.cachedWriteTokens ?? undefined,
-      },
-      outputTokens: {
-        total: reported?.outputTokens,
-        reasoning,
-        text: reported ? Math.max(0, reported.outputTokens - (reasoning ?? 0)) : undefined,
-      },
-    }
-  }
-
   return (event: AntigravitySession.Event): LanguageModelV3StreamPart[] => {
     if (event.type === "update") {
       const update = event.update
-      if (update.sessionUpdate === "usage_update") context = update.used
+      if (update.sessionUpdate === "usage_update") usage.update(update.used)
       if (update.sessionUpdate !== "agent_message_chunk" && update.sessionUpdate !== "agent_thought_chunk") return []
       if (update.content.type !== "text") return []
       const type = update.sessionUpdate === "agent_message_chunk" ? "text" : "reasoning"
@@ -88,7 +68,10 @@ export function make() {
         { type: "tool-call", toolCallId: event.id, toolName: event.name, input: JSON.stringify(event.input) },
       ]
     if (event.type === "boundary")
-      return [...close(), { type: "finish", finishReason: { unified: "tool-calls", raw: "tool_use" }, usage: usage() }]
+      return [
+        ...close(),
+        { type: "finish", finishReason: { unified: "tool-calls", raw: "tool_use" }, usage: usage.snapshot() },
+      ]
     const reason = event.response.stopReason
     // agy refuses only when the account's quota is spent.
     if (reason === "refusal")
@@ -109,7 +92,7 @@ export function make() {
           unified: reason === "max_tokens" || reason === "max_turn_requests" ? "length" : "stop",
           raw: reason,
         },
-        usage: usage(event.response),
+        usage: usage.snapshot(event.response.usage),
       },
     ]
   }

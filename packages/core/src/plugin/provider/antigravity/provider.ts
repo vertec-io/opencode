@@ -18,6 +18,7 @@ const CatalogModel = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   efforts: Schema.Array(Schema.String),
+  contextWindow: Schema.optionalKey(Schema.Number),
   hidden: Schema.optionalKey(Schema.Boolean),
 })
 type CatalogModel = typeof CatalogModel.Type
@@ -43,7 +44,9 @@ export const register = Effect.fn("AntigravityProvider.register")(function* (
     Stream.runForEach((state) =>
       Effect.gen(function* () {
         if (state.type !== "ready") return
-        const next = { models: merge(state.probe.models, current.catalog.models) }
+        // Another project folder may have saved models since this one loaded
+        const stored = Schema.decodeUnknownOption(Catalog)(yield* ctx.storage.get(CATALOG_KEY))
+        const next = { models: merge(state.probe.models, Option.getOrElse(stored, () => current.catalog).models) }
         if (JSON.stringify(next) === JSON.stringify(current.catalog)) return
         current.catalog = next
         yield* ctx.storage.set(CATALOG_KEY, current.catalog)
@@ -53,8 +56,12 @@ export const register = Effect.fn("AntigravityProvider.register")(function* (
     Effect.forkScoped,
   )
 
-  // Without a saved list there is no model to pick, so the first message that would fill it can never be sent.
-  if (current.catalog.models.length === 0 && (yield* ctx.integration.connection.active(ID))) {
+  // Without a saved list there is no model to pick, so the first message that would fill it can never be sent. A list
+  // saved without context windows is checked again for them.
+  const incomplete =
+    current.catalog.models.length === 0 ||
+    current.catalog.models.some((model) => !model.hidden && model.contextWindow === undefined)
+  if (incomplete && (yield* ctx.integration.connection.active(ID))) {
     yield* status.refresh().pipe(Effect.forkScoped)
   }
 })
@@ -72,7 +79,15 @@ export const settings = Effect.fn("AntigravityProvider.settings")(function* (
 
 // A chat may hold a model agy no longer lists, so none is dropped.
 export function merge(models: readonly AntigravityProbe.Model[], saved: readonly CatalogModel[]): CatalogModel[] {
-  const listed = models.map((model) => ({ id: model.id, name: model.name, efforts: model.efforts }))
+  const listed = models.map((model) => {
+    const contextWindow = model.contextWindow ?? saved.find((item) => item.id === model.id)?.contextWindow
+    return {
+      id: model.id,
+      name: model.name,
+      efforts: model.efforts,
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+    }
+  })
   return [
     ...listed,
     ...saved
@@ -86,14 +101,21 @@ export function toModel(model: CatalogModel): Model.Info {
   return {
     ...defaults,
     name: model.name,
-    // agy does not report limits before a prompt. 0 means unknown in OpenCode.
-    limit: { context: defaults.limit.context, output: 0 },
+    // agy reports context windows before a prompt, but not output limits. 0 means unknown in OpenCode.
+    limit: { context: model.contextWindow ?? defaults.limit.context, output: 0 },
     // OpenCode picks the title model by family (Model.small).
-    family: model.id.includes("flash") ? Model.Family.make("gemini-flash") : undefined,
+    family: family(model.id),
     capabilities: { tools: true, input: ["text", "image", "audio", "pdf"], output: ["text"] },
     variants: model.efforts.map((effort) => ({ id: Model.VariantID.make(effort), settings: { effort } })),
     // The Google account's plan covers usage.
     cost: [],
     status: model.hidden ? "deprecated" : defaults.status,
   }
+}
+
+function family(id: string) {
+  if (id.includes("flash-lite")) return Model.Family.make("gemini-flash-lite")
+  if (id.includes("flash")) return Model.Family.make("gemini-flash")
+  if (id.includes("haiku")) return Model.Family.make("claude-haiku")
+  return undefined
 }

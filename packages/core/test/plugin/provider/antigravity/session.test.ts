@@ -138,7 +138,7 @@ const shell: Scenario = {
           type: "native_tool",
           id: "native-1",
           title: "Run command",
-          kind: "execute",
+          kind: "other",
           rawInput: { CommandLine: "echo hi" },
           output: "hi",
           permission: true,
@@ -182,7 +182,7 @@ describe("Antigravity sessions", () => {
       yield* test.run("go")
       const tool = (yield* test.assistant).find((part) => part.type === "tool")
       expect(tool).toMatchObject({
-        name: "antigravity_execute",
+        name: "antigravity_other",
         executed: true,
         state: { status: "completed", input: { CommandLine: "echo hi" } },
       })
@@ -217,7 +217,7 @@ describe("Antigravity sessions", () => {
                   type: "native_tool",
                   id: "native-1",
                   title: "Run command",
-                  kind: "execute",
+                  kind: "other",
                   rawInput: { CommandLine: "echo hi && rm -rf x" },
                   permission: true,
                 },

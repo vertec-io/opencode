@@ -18,5 +18,6 @@ export function make(role?: string, instructions?: string) {
 
 // Titles and other standalone tasks use OpenCode's own system prompt.
 export function utility(prompt: LanguageModelV3Prompt) {
-  return prompt.flatMap((message) => (message.role === "system" ? [message.content] : [])).join("\n\n")
+  const blocks = prompt.flatMap((message) => (message.role === "system" ? [message.content] : []))
+  return blocks.join("\n\n") || "You are a text generation helper. Return only the requested output."
 }

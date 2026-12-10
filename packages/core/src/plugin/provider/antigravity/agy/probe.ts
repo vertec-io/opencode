@@ -9,6 +9,7 @@ export interface Model {
   readonly id: string
   readonly name: string
   readonly efforts: readonly string[]
+  readonly contextWindow?: number
 }
 
 export interface Result {
@@ -17,6 +18,9 @@ export interface Result {
 }
 
 const DISCOVERY_TIMEOUT_MS = 30_000
+// agy sends a model's context window in a usage_update a few milliseconds after the request that selected it, and
+// sends none when the window stays the same.
+const USAGE_WAIT_MS = 1_000
 
 export function models(state: AntigravityACP.SessionState) {
   const option = AntigravityACP.select(state, "model")
@@ -27,8 +31,38 @@ export function models(state: AntigravityACP.SessionState) {
 export const efforts = (state: AntigravityACP.SessionState) =>
   AntigravityACP.select(state, "thought_level")?.options.map((item) => item.value) ?? []
 
+// The context window agy last reported
+function windows(waitMs: number) {
+  const seen: { size?: number; count: number; wake?: () => void } = { count: 0 }
+  return {
+    seen,
+    update(size: number) {
+      if (size <= 0) return
+      seen.size = size
+      seen.count++
+      seen.wake?.()
+    },
+    // Resolves once an update later than the first `count` arrives, or after `waitMs`.
+    after(count: number) {
+      if (seen.count > count) return Promise.resolve()
+      return new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, waitMs)
+        seen.wake = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+    },
+  }
+}
+
 // Opens a session in an empty folder and sends no prompt, so no model call is made.
-export async function run(connection: AntigravityACP.Connection, signal?: AbortSignal): Promise<Result> {
+export async function run(
+  connection: AntigravityACP.Connection,
+  signal?: AbortSignal,
+  options: { readonly usageWaitMs?: number } = {},
+): Promise<Result> {
+  const usage = windows(options.usageWaitMs ?? USAGE_WAIT_MS)
   const cwd = await mkdtemp(path.join(os.tmpdir(), "opencode-antigravity-"))
   try {
     const agy = await AntigravityACP.connect({
@@ -36,23 +70,35 @@ export async function run(connection: AntigravityACP.Connection, signal?: AbortS
       cwd,
       signal,
       client: {
-        sessionUpdate: () => {},
+        sessionUpdate: (notification) => {
+          if (notification.update.sessionUpdate === "usage_update") usage.update(notification.update.size)
+        },
         requestPermission: () => ({ outcome: { outcome: "cancelled" } }),
       },
     })
     try {
       const state = await AntigravityACP.open(agy, { cwd, authMethod: connection.authMethod, mcpServers: [] })
       const found: Model[] = models(state).map((model) => ({ ...model, efforts: [] }))
-      // A model's thought levels are only listed while it is selected. Models found before a timeout keep theirs.
+      // A model's thought levels and context window are only reported while it is selected. Models found before a
+      // timeout keep theirs.
       await AntigravityACP.within(
         (async () => {
+          await usage.after(0)
+          // An agent that reported no window for the new session is not waited on again.
+          const reports = usage.seen.count > 0
+          const selected = AntigravityACP.select(state, "model")?.current ?? state.models?.currentModelId
+          const current = { model: selected }
           for (const [index, model] of found.entries()) {
+            const count = usage.seen.count
             await AntigravityACP.setModel(agy, state, model.id)
-            found[index] = { ...model, efforts: efforts(state) }
+            // No update after a switch means the window did not change, so the last one still applies.
+            if (reports && current.model !== model.id) await usage.after(count)
+            current.model = model.id
+            found[index] = { ...model, efforts: efforts(state), contextWindow: reports ? usage.seen.size : undefined }
           }
         })(),
         DISCOVERY_TIMEOUT_MS,
-        "Antigravity thought level discovery timed out",
+        "Antigravity model discovery timed out",
       ).catch(() => {})
       return { version: agy.init.agentInfo?.version, models: found }
     } finally {

@@ -202,11 +202,13 @@ export function registry() {
           for (const item of continuation.results) session.resolve(item.id, item.result)
         }
         if (!continuation) {
-          const content = ConvertToAcpPrompt.content(request.prompt, from, session.capabilities)
           // Without the system prompt extension, a new session receives it as part of its first message.
-          if (!session.appendsSystemPrompt && !session.resumed && !entry.record && request.system)
-            content.unshift({ type: "text", text: `<instructions>\n${request.system}\n</instructions>` })
-          session.begin(content)
+          const unsent = !session.appendsSystemPrompt && !session.resumed && !entry.record
+          session.begin(
+            ConvertToAcpPrompt.content(request.prompt, from, session.capabilities, {
+              instructions: unsent ? request.system : undefined,
+            }),
+          )
         }
         started = true
         const called = yield* attempt(() => session.readStep(request.emit))
@@ -303,9 +305,10 @@ export function registry() {
             }
           return { start: seen.after, continuation: { results } }
         }
-        // A stopped OpenCode turn needs a fresh agy turn.
+        // A stopped OpenCode turn needs a fresh agy turn, and after a launch change also a new process.
         yield* attempt(() => live.session.cancel())
         live.waiting = undefined
+        if (live.launch !== launch(request)) yield* stop(entry)
       }
       if (seen.start === undefined) return yield* fresh()
       return { start: seen.start }

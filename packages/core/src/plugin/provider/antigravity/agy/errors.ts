@@ -1,5 +1,7 @@
 export * as AntigravityError from "./errors.js"
 
+import { AIError, QuotaExceededError } from "@opencode/ai/effect"
+
 export const MISSING =
   "Antigravity CLI (agy) not found. Install it from https://antigravity.google and make sure `agy` is on PATH."
 export const SIGN_IN = "Antigravity CLI is not signed in. Run `agy login` in a terminal, then try again."
@@ -24,6 +26,10 @@ function rpc(error: unknown) {
   }
 }
 
+// A spent quota or a rate limit that agy reports as a failed request instead of a refusal
+const LIMITED =
+  /\b429\b|\bquota (exceeded|exhausted)|\bexceeded (your )?quota|\brate[ _-]?limit|resource[ _-]?exhausted|too many requests/i
+
 // agy 1.5 answers with an internal error when it has no sign-in and no display to open a browser on.
 export function isAuthRequired(error: unknown) {
   const found = rpc(error)
@@ -47,6 +53,8 @@ export function from(error: unknown) {
   if (error instanceof Error && !("code" in error)) return error
   if (isAuthRequired(error)) return new AuthRequired({ cause: error })
   const found = rpc(error)
+  if (found && (found.code === 429 || LIMITED.test(found.detail)))
+    return new AIError({ reason: new QuotaExceededError({ message: `Antigravity: ${found.detail}`, cause: error }) })
   if (found) return new Error(`Antigravity: ${found.detail}`, { cause: error })
   return error instanceof Error ? error : new Error(String(error))
 }
