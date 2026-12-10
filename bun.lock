@@ -233,6 +233,7 @@
       "name": "@opencode/core",
       "version": "2.5.1",
       "dependencies": {
+        "@agentclientprotocol/sdk": "1.6.0",
         "@ai-sdk/provider": "3.0.19",
         "@effect/platform-node": "catalog:",
         "@effect/platform-node-shared": "catalog:",
@@ -255,6 +256,7 @@
         "@silvia-odwyer/photon-node": "0.3.4",
         "@standard-schema/spec": "catalog:",
         "bun-pty": "0.4.11",
+        "cross-spawn": "catalog:",
         "diff": "catalog:",
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
@@ -294,6 +296,7 @@
         "@parcel/watcher-win32-x64": "2.5.1",
         "@tsconfig/bun": "catalog:",
         "@types/bun": "catalog:",
+        "@types/cross-spawn": "catalog:",
         "@types/node": "catalog:",
         "@types/which": "3.0.4",
         "drizzle-kit": "catalog:",

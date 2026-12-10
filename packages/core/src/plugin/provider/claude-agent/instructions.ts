@@ -37,7 +37,7 @@ export const register = Effect.fn("ClaudeInstructions.register")(function* (ctx:
 })
 
 // The first part is OpenCode's own prompt, which Claude Code's prompt replaces.
-function instructions(system: ReadonlyArray<SystemPart>) {
+export function instructions(system: ReadonlyArray<SystemPart>) {
   const texts: string[] = []
   for (const part of system.slice(1)) {
     const metadata = Schema.decodeUnknownOption(InstructionsMetadata)(part.metadata)

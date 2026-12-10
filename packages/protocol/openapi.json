@@ -21318,6 +21318,9 @@
               "env_secrets": {
                 "type": "boolean"
               },
+              "antigravity_agent": {
+                "type": "boolean"
+              },
               "video_generate": {
                 "anyOf": [
                   {
