@@ -1,4 +1,5 @@
 import { AmazonBedrockPlugin } from "./provider/amazon-bedrock.js"
+import { AntigravityAgentPlugin } from "./provider/antigravity/index.js"
 import {
   CerebrasPlugin,
   KiloPlugin,
@@ -71,4 +72,5 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   XAIPlugin,
   ZenmuxPlugin,
   ClaudeAgentPlugin,
+  AntigravityAgentPlugin,
 ]

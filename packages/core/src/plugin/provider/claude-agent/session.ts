@@ -1,27 +1,10 @@
 export * as ClaudeSessionHooks from "./session.js"
 
-import { AssistantMessage, ToolMessage } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
-import type { SessionRequestMessage } from "@opencode/plugin/effect/session"
-import { Effect, Schema } from "effect"
+import { Effect } from "effect"
 import { RequestKind } from "./language-model/request-kind.js"
 import { ClaudeProvider } from "./provider.js"
-
-// OpenCode records stopped tools (including a plain permission rejection) with this structured error.
-const isAborted = Schema.is(Schema.Struct({ error: Schema.Struct({ type: Schema.Literal("aborted") }) }))
-
-// Hooks see provider metadata as `providerMetadata`.
-type ToolResultPart = Extract<SessionRequestMessage["content"][number], { readonly type: "tool-result" }>
-
-const flagToolError = (part: ToolResultPart): ToolResultPart => {
-  if (part.result.type !== "error") return part
-  const flags = {
-    ...part.providerMetadata?.[ClaudeProvider.ID],
-    toolError: true,
-    toolAborted: isAborted(part.result.value),
-  }
-  return { ...part, providerMetadata: { ...part.providerMetadata, [ClaudeProvider.ID]: flags } }
-}
+import { ProviderToolErrors } from "../tool-errors.js"
 
 export const register = Effect.fn("ClaudeSessionHooks.register")(function* (ctx: Context) {
   yield* ctx.session.hook(
@@ -42,14 +25,7 @@ export const register = Effect.fn("ClaudeSessionHooks.register")(function* (ctx:
         // Let Claude choose its normal output budget. Later hooks can still set an explicit maxTokens.
         // Compaction has its own hook, so it keeps OpenCode's summary budget.
         delete event.options.maxTokens
-        // Preserve tool error status before the AI SDK bridge flattens error results to plain text.
-        event.messages = event.messages.map((message) => {
-          if (message.role === "tool")
-            return new ToolMessage({ ...message, content: message.content.map(flagToolError) })
-          if (message.role !== "assistant") return message
-          const content = message.content.map((part) => (part.type === "tool-result" ? flagToolError(part) : part))
-          return new AssistantMessage({ ...message, content })
-        })
+        event.messages = ProviderToolErrors.flag(event.messages, ClaudeProvider.ID)
       }),
     { providerID: ClaudeProvider.ID },
   )
