@@ -7,6 +7,8 @@ const Saved = Schema.Struct({
   sessionID: Schema.String,
   // Fingerprints of the OpenCode history it has received
   history: Schema.Array(Schema.String),
+  // agy's session lacks something a chat needs, so the next chat request replays the history into a new one.
+  stale: Schema.optional(Schema.Boolean),
 })
 export type Saved = typeof Saved.Type
 

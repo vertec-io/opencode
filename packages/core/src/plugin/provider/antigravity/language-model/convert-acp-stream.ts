@@ -33,9 +33,10 @@ export function make() {
   }
 
   return (event: AntigravitySession.Event): LanguageModelV3StreamPart[] => {
+    // The session's tracker has seen the earlier steps; the local one only knows this one.
+    const observed = usage.observe(event)
     if (event.type === "update") {
       const update = event.update
-      if (update.sessionUpdate === "usage_update") usage.update(update.used)
       if (update.sessionUpdate !== "agent_message_chunk" && update.sessionUpdate !== "agent_thought_chunk") return []
       if (update.content.type !== "text") return []
       const type = update.sessionUpdate === "agent_message_chunk" ? "text" : "reasoning"
@@ -70,7 +71,7 @@ export function make() {
     if (event.type === "boundary")
       return [
         ...close(),
-        { type: "finish", finishReason: { unified: "tool-calls", raw: "tool_use" }, usage: usage.snapshot() },
+        { type: "finish", finishReason: { unified: "tool-calls", raw: "tool_use" }, usage: event.usage ?? observed! },
       ]
     const reason = event.response.stopReason
     // agy refuses only when the account's quota is spent.
@@ -92,7 +93,7 @@ export function make() {
           unified: reason === "max_tokens" || reason === "max_turn_requests" ? "length" : "stop",
           raw: reason,
         },
-        usage: usage.snapshot(event.response.usage),
+        usage: event.usage ?? observed!,
       },
     ]
   }

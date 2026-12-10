@@ -28,7 +28,11 @@ export const make = (io: AntigravityIO.Interface, registry = AntigravitySessions
       if (Option.isSome(environment) && !environment.value.local) return
 
       const config = yield* Effect.serviceOption(Config.Service)
-      const status = yield* AntigravityStatus.make(io, () => AntigravityProvider.settings(ctx, config))
+      const status = yield* AntigravityStatus.make(
+        io,
+        () => AntigravityProvider.settings(ctx, config),
+        () => AntigravityProvider.saved(ctx),
+      )
       const sessions = yield* registry.attach({
         io,
         status,

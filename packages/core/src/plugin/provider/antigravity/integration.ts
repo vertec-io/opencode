@@ -43,7 +43,7 @@ export const register = Effect.fn("AntigravityIntegration.register")(function* (
   )
 
   // Check again when the user connects, since they may have just run `agy login`.
-  yield* ProviderRefresh.onSwitch(AntigravityProvider.ID, status.refresh())
+  yield* ProviderRefresh.onSwitch(AntigravityProvider.ID, status.refresh({ force: true }))
 })
 
 function problem(state: AntigravityStatus.State): IntegrationConnection.Status | undefined {

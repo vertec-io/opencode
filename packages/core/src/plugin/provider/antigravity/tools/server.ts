@@ -6,6 +6,7 @@ import type { CallToolResult, Tool } from "@modelcontextprotocol/server"
 import { randomBytes } from "node:crypto"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { ToolNames } from "../../claude-agent/tools/names.js"
+import { AntigravityToolResult } from "./result.js"
 
 export const NAME = "opencode"
 
@@ -32,7 +33,7 @@ export async function start(tools: readonly LanguageModelV3FunctionTool[], call:
       const tool = tools.find((tool) => ToolNames.short(tool.name) === request.params.name)
       if (!tool)
         return { isError: true, content: [{ type: "text" as const, text: "This tool is no longer available." }] }
-      return call(tool.name, request.params.arguments ?? {})
+      return AntigravityToolResult.bound(await call(tool.name, request.params.arguments ?? {}))
     })
     return server
   })

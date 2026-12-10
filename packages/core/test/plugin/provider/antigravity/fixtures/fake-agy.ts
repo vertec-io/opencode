@@ -388,6 +388,10 @@ async function main() {
           for (const update of history(params.sessionId, session)) await send(params.sessionId, update, true)
           return sessionState(session)
         },
+        listSessions: () => {
+          requireAuth()
+          return { sessions: [] }
+        },
         resumeSession: (params) => {
           requireAuth()
           return sessionState(openSession(params.sessionId, params))

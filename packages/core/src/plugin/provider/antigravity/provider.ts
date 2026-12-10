@@ -1,7 +1,7 @@
 export * as AntigravityProvider from "./provider.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Effect, Option, Schema, Stream, SubscriptionRef } from "effect"
+import { Clock, Duration, Effect, Option, Schema, Stream, SubscriptionRef } from "effect"
 import type { Config } from "../../../config.js"
 import { Model } from "../../../model.js"
 import { Provider } from "../../../provider.js"
@@ -22,9 +22,16 @@ const CatalogModel = Schema.Struct({
   hidden: Schema.optionalKey(Schema.Boolean),
 })
 type CatalogModel = typeof CatalogModel.Type
-const Catalog = Schema.Struct({ models: Schema.Array(CatalogModel) })
+const Catalog = Schema.Struct({
+  models: Schema.Array(CatalogModel),
+  // The agy version that listed them, and when it was last asked about every one
+  version: Schema.optionalKey(Schema.String),
+  checkedAt: Schema.optionalKey(Schema.Number),
+})
 type Catalog = typeof Catalog.Type
 const CATALOG_KEY = "models"
+// agy can gain models without an update, so a saved list is only trusted this long.
+const CATALOG_TTL = Duration.hours(24)
 
 export const register = Effect.fn("AntigravityProvider.register")(function* (
   ctx: Context,
@@ -46,11 +53,16 @@ export const register = Effect.fn("AntigravityProvider.register")(function* (
         if (state.type !== "ready") return
         // Another project folder may have saved models since this one loaded
         const stored = Schema.decodeUnknownOption(Catalog)(yield* ctx.storage.get(CATALOG_KEY))
-        const next = { models: merge(state.probe.models, Option.getOrElse(stored, () => current.catalog).models) }
+        const next: Catalog = {
+          models: merge(state.probe.models, Option.getOrElse(stored, () => current.catalog).models),
+          ...(state.probe.version === undefined ? {} : { version: state.probe.version }),
+          ...(state.probe.checkedAt === undefined ? {} : { checkedAt: state.probe.checkedAt }),
+        }
         if (JSON.stringify(next) === JSON.stringify(current.catalog)) return
+        const changed = JSON.stringify(next.models) !== JSON.stringify(current.catalog.models)
         current.catalog = next
         yield* ctx.storage.set(CATALOG_KEY, current.catalog)
-        yield* ctx.provider.reload()
+        if (changed) yield* ctx.provider.reload()
       }),
     ),
     Effect.forkScoped,
@@ -58,11 +70,25 @@ export const register = Effect.fn("AntigravityProvider.register")(function* (
 
   // Without a saved list there is no model to pick, so the first message that would fill it can never be sent. A list
   // saved without context windows is checked again for them.
-  const incomplete =
-    current.catalog.models.length === 0 ||
-    current.catalog.models.some((model) => !model.hidden && model.contextWindow === undefined)
-  if (incomplete && (yield* ctx.integration.connection.active(ID))) {
+  if (incomplete(current.catalog) && (yield* ctx.integration.connection.active(ID))) {
     yield* status.refresh().pipe(Effect.forkScoped)
+  }
+})
+
+const incomplete = (catalog: Catalog) =>
+  catalog.models.length === 0 || catalog.models.some((model) => !model.hidden && model.contextWindow === undefined)
+
+// The saved list as a check's result, while it is complete and recent enough to stand in for one.
+export const saved = Effect.fn("AntigravityProvider.saved")(function* (ctx: Context) {
+  const stored = Schema.decodeUnknownOption(Catalog)(yield* ctx.storage.get(CATALOG_KEY))
+  if (Option.isNone(stored)) return
+  const catalog = stored.value
+  if (catalog.checkedAt === undefined || incomplete(catalog)) return
+  if ((yield* Clock.currentTimeMillis) - catalog.checkedAt > Duration.toMillis(CATALOG_TTL)) return
+  return {
+    version: catalog.version,
+    checkedAt: catalog.checkedAt,
+    models: catalog.models.filter((model) => !model.hidden),
   }
 })
 
@@ -114,7 +140,8 @@ export function toModel(model: CatalogModel): Model.Info {
 }
 
 function family(id: string) {
-  if (id.includes("flash-lite")) return Model.Family.make("gemini-flash-lite")
+  // Carbon is agy's lightest model, so it names sessions.
+  if (id.includes("flash-lite") || id.includes("carbon")) return Model.Family.make("gemini-flash-lite")
   if (id.includes("flash")) return Model.Family.make("gemini-flash")
   if (id.includes("haiku")) return Model.Family.make("claude-haiku")
   return undefined

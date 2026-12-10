@@ -15,6 +15,8 @@ export interface Model {
 export interface Result {
   readonly version: string | undefined
   readonly models: readonly Model[]
+  // When every model was last looked at; absent for a check cut short
+  readonly checkedAt?: number
 }
 
 const DISCOVERY_TIMEOUT_MS = 30_000
@@ -56,6 +58,30 @@ function windows(waitMs: number) {
   }
 }
 
+const LIST_TIMEOUT_MS = 15_000
+
+// Whether this agy is still `version` and signed in. Unlike `run`, it opens no session, which agy would save as an
+// empty conversation. False means `run` has to look again.
+export async function check(connection: AntigravityACP.Connection, version: string, signal?: AbortSignal) {
+  const cwd = os.tmpdir()
+  const agy = await AntigravityACP.connect({
+    connection,
+    cwd,
+    signal,
+    client: { sessionUpdate: () => {}, requestPermission: () => ({ outcome: { outcome: "cancelled" } }) },
+  })
+  try {
+    if (agy.init.agentInfo?.version !== version || !agy.init.agentCapabilities?.sessionCapabilities?.list) return false
+    // Listing needs the sign-in.
+    return await AntigravityACP.within(agy.alive(agy.agent.listSessions({ cwd })), LIST_TIMEOUT_MS, "").then(
+      () => true,
+      () => false,
+    )
+  } finally {
+    await agy.kill()
+  }
+}
+
 // Opens a session in an empty folder and sends no prompt, so no model call is made.
 export async function run(
   connection: AntigravityACP.Connection,
@@ -81,7 +107,7 @@ export async function run(
       const found: Model[] = models(state).map((model) => ({ ...model, efforts: [] }))
       // A model's thought levels and context window are only reported while it is selected. Models found before a
       // timeout keep theirs.
-      await AntigravityACP.within(
+      const complete = await AntigravityACP.within(
         (async () => {
           await usage.after(0)
           // An agent that reported no window for the new session is not waited on again.
@@ -99,8 +125,15 @@ export async function run(
         })(),
         DISCOVERY_TIMEOUT_MS,
         "Antigravity model discovery timed out",
-      ).catch(() => {})
-      return { version: agy.init.agentInfo?.version, models: found }
+      ).then(
+        () => true,
+        () => false,
+      )
+      return {
+        version: agy.init.agentInfo?.version,
+        models: found,
+        ...(complete ? { checkedAt: Date.now() } : {}),
+      }
     } finally {
       await agy.kill()
     }

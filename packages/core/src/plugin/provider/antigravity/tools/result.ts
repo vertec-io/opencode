@@ -8,7 +8,80 @@ import type {
 } from "@ai-sdk/provider"
 import type { CallToolResult } from "@modelcontextprotocol/server"
 import { Provider } from "@opencode/schema/provider"
+import { Global } from "@opencode/util/global"
+import { mkdir, writeFile } from "node:fs/promises"
+import path from "node:path"
+import { ToolOutput } from "../../../../tool-output.js"
 import { Fingerprint } from "../../claude-agent/sync/fingerprint.js"
+
+// agy cuts the middle out of a successful MCP result whose text is over 10,240 bytes, and points the model at a copy in
+// its own folder. Error results are not cut.
+const MAX_BYTES = 10_000
+const HEAD_BYTES = 6_000
+const TAIL_BYTES = 3_500
+// How OpenCode's own truncation ends a result it has already saved in full
+const SAVED =
+  /(?:^|\n)\[showing (?:0 lines|lines 1-\d+) of \d+(?: \(last line cut\))?; full output saved to ([^\n]+)\]$/
+
+// Keeps a result under what agy shows whole, with the full tool output in a file OpenCode's tools can open.
+// Trailing notes (steering, system updates, compaction prompt) are kept intact and never written into the saved file.
+export async function bound(
+  result: CallToolResult,
+  options: { readonly extra?: readonly string[] } = {},
+): Promise<CallToolResult> {
+  const extra = (options.extra ?? []).filter((value) => value.length > 0)
+  const trailing = extra.map((text) => ({ type: "text" as const, text }))
+  const withExtra = (content: CallToolResult["content"]): CallToolResult => ({
+    ...result,
+    content: [...content, ...trailing],
+  })
+  if (result.isError) return trailing.length > 0 ? withExtra(result.content) : result
+  const texts = result.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+  const text = texts.join("\n")
+  const bytes = Buffer.from(text)
+  const extraBytes = extra.length > 0 ? Buffer.byteLength(extra.join("\n")) + 1 : 0
+  if (bytes.byteLength + extraBytes <= MAX_BYTES) return trailing.length > 0 ? withExtra(result.content) : result
+  const file = texts.flatMap((part) => SAVED.exec(part)?.[1] ?? []).at(-1) ?? (await save(text))
+  const noticeFor = (omitted: number) =>
+    `[${omitted} bytes are left out here, because a result is limited to ${MAX_BYTES} bytes. ${
+      file
+        ? `The full output is saved to ${file}. Search that file, or read it with offset and limit, in parts under ${MAX_BYTES} bytes.`
+        : "The full output could not be saved. Narrow the call to see the rest."
+    }]`
+  const budget = MAX_BYTES - extraBytes
+  const minNotice = Buffer.byteLength(noticeFor(bytes.byteLength))
+  const nonText = result.content.filter((part) => part.type !== "text")
+  if (budget <= minNotice + 128) {
+    return withExtra([{ type: "text", text: noticeFor(bytes.byteLength) }, ...nonText])
+  }
+  const keep = budget - minNotice - 4
+  // A UTF-8 continuation byte is inside a character.
+  const inside = (index: number) => index > 0 && index < bytes.byteLength && (bytes[index]! & 0xc0) === 0x80
+  let head = Math.min(HEAD_BYTES, Math.floor((keep * 6) / 10))
+  while (inside(head)) head--
+  let tail = Math.max(head, bytes.byteLength - Math.min(TAIL_BYTES, keep - head))
+  while (inside(tail)) tail++
+  const notice = noticeFor(Math.max(0, tail - head))
+  return withExtra([
+    {
+      type: "text",
+      text: `${bytes.toString("utf8", 0, head)}\n\n${notice}\n\n${bytes.toString("utf8", tail)}`,
+    },
+    ...nonText,
+  ])
+}
+
+// Written where OpenCode keeps truncated tool output, whose cleanup removes it by name.
+async function save(text: string) {
+  const directory = path.join(Global.Path.data, ToolOutput.DIRECTORY)
+  const file = path.join(directory, ToolOutput.fileName())
+  return mkdir(directory, { recursive: true })
+    .then(() => writeFile(file, text))
+    .then(
+      () => file,
+      () => undefined,
+    )
+}
 
 export function convert(
   output: LanguageModelV3ToolResultOutput,
@@ -43,10 +116,19 @@ export function convert(
       break
     case "content":
       for (const part of output.value) {
-        if (part.type === "text") text(part.text)
-        else if (part.type === "image-data" || part.type === "file-data") file(part.mediaType, part.data)
-        else if (part.type === "image-url") text(part.url)
-        else text(`[${part.type} output was left out of this result.]`)
+        if (part.type === "text") {
+          text(part.text)
+          continue
+        }
+        if (part.type === "image-data" || part.type === "file-data") {
+          file(part.mediaType, part.data)
+          continue
+        }
+        if (part.type === "image-url") {
+          text(part.url)
+          continue
+        }
+        text(`[${part.type} output was left out of this result.]`)
       }
       break
   }

@@ -17,7 +17,8 @@ export type State =
 
 export interface Interface {
   readonly state: SubscriptionRef.SubscriptionRef<State>
-  readonly refresh: () => Effect.Effect<void>
+  // `force` looks at every model again even when the last look is recent
+  readonly refresh: (options?: { readonly force?: boolean }) => Effect.Effect<void>
   // What a chat's own process found when it started
   readonly report: (next: State) => Effect.Effect<void>
 }
@@ -25,20 +26,26 @@ export interface Interface {
 export const make = Effect.fn("AntigravityStatus.make")(function* (
   io: AntigravityIO.Interface,
   settings: () => Effect.Effect<AntigravityACP.Settings>,
+  // A recent enough earlier result, which only needs confirming
+  saved: () => Effect.Effect<AntigravityProbe.Result | undefined> = () => Effect.succeed(undefined),
 ) {
   const state = yield* SubscriptionRef.make<State>({ type: "unknown" })
   const lock = yield* Semaphore.make(1)
 
   // Serialized so a reconnect checks again after startup, rather than racing it with an older result.
-  const refresh = Effect.fn("AntigravityStatus.refresh")(function* () {
+  const look = Effect.fn("AntigravityStatus.refresh")(function* (options?: { readonly force?: boolean }) {
     yield* SubscriptionRef.update(
       state,
       (current): State => (current.type === "unknown" ? { type: "checking" } : current),
     )
     const connection = AntigravityACP.connection(io, yield* settings())
     if (!connection) return yield* SubscriptionRef.set(state, { type: "missing" })
+    const known = options?.force ? undefined : yield* saved()
     const next = yield* Effect.tryPromise({
-      try: (signal) => AntigravityProbe.run(connection, signal),
+      try: async (signal) => {
+        if (known?.version && (await AntigravityProbe.check(connection, known.version, signal))) return known
+        return AntigravityProbe.run(connection, signal)
+      },
       catch: AntigravityError.from,
     }).pipe(
       Effect.map((probe): State => ({ type: "ready", probe })),
@@ -50,7 +57,8 @@ export const make = Effect.fn("AntigravityStatus.make")(function* (
       }),
     )
     yield* SubscriptionRef.set(state, next)
-  }, lock.withPermit)
+  })
+  const refresh = (options?: { readonly force?: boolean }) => lock.withPermit(look(options))
 
   const report = (next: State) => SubscriptionRef.set(state, next)
 

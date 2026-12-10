@@ -6,6 +6,8 @@ import path from "node:path"
 
 // agy's own file, shell, web and subagent tools duplicate OpenCode's. The default agent cannot drop them, so agy runs
 // a custom agent whose tool list is empty. MCP tools stay available.
+// `excludeDefaultComponents` drops agy's own prompt sections (user and workspace info, rules, skills, guidelines),
+// which repeat or contradict OpenCode's instructions. Only the body below and OpenCode's appended prompt remain.
 export const AGENT = "opencode-harness"
 
 const DEFINITION = `---
@@ -16,12 +18,12 @@ subagent: false
 hidden: true
 inheritMcp: true
 tools: []
+excludeDefaultComponents: true
 ---
 
 # Instructions
 
-Do all file, shell, search and web work with the tools of the opencode MCP server. The workspace directory named ${AGENT}
-only configures this session. It is not part of the user's project, so never read, write or run anything in it.
+Do all file, shell, search and web work with the tools of the opencode MCP server. Tool results over 10,000 bytes are shortened and saved to a file, so read large files in ranges and filter shell or \`execute\` output.
 `
 
 // The flags that select the agent. agy finds it in a directory added to the workspace, so the user's own Antigravity

@@ -8,15 +8,17 @@ import type {
   SessionNotification,
   SessionUpdate,
 } from "@agentclientprotocol/sdk"
-import type { LanguageModelV3FunctionTool } from "@ai-sdk/provider"
+import type { LanguageModelV3FunctionTool, LanguageModelV3Usage } from "@ai-sdk/provider"
 import type { CallToolResult } from "@modelcontextprotocol/server"
+import { AntigravityUsage } from "../language-model/usage.js"
 import { AntigravityNativeTools } from "../tools/native.js"
 import { AntigravityPermission } from "../tools/permission.js"
 import { AntigravityToolServer } from "../tools/server.js"
 import { AntigravityACP } from "./acp.js"
 import { AntigravityError } from "./errors.js"
 
-// A step ends once agy's parallel MCP calls have all arrived.
+// A step ends once no further MCP call arrives. agy runs the calls of one response one at a time, each after the result
+// of the one before, so waiting longer would not join them.
 const BOUNDARY_MS = 100
 const CANCEL_TIMEOUT_MS = 10_000
 
@@ -26,8 +28,8 @@ export type Event =
   | { readonly type: "tool"; readonly call: AntigravityNativeTools.Call }
   | { readonly type: "mcp"; readonly id: string; readonly name: string; readonly input: unknown }
   // The step ends here, while agy's turn waits for OpenCode's tool results.
-  | { readonly type: "boundary" }
-  | { readonly type: "done"; readonly response: PromptResponse }
+  | { readonly type: "boundary"; readonly usage?: LanguageModelV3Usage }
+  | { readonly type: "done"; readonly response: PromptResponse; readonly usage?: LanguageModelV3Usage }
 
 export type Permit = (call: AntigravityNativeTools.Call, signal: AbortSignal) => Promise<AntigravityPermission.Decision>
 
@@ -35,6 +37,8 @@ interface Turn {
   readonly events: Event[]
   readonly abort: AbortController
   readonly drained: PromiseWithResolvers<void>
+  // Tool calls of this turn are refused instead of run.
+  noTools: boolean
   wake?: () => void
   failure?: Error
   finished: boolean
@@ -54,6 +58,7 @@ export async function start(input: {
   readonly signal?: AbortSignal
 }) {
   let turn: Turn | undefined
+  const usage = AntigravityUsage.make()
   let ended = false
   let stopping: Promise<void> | undefined
   const waiting = new Map<string, PromiseWithResolvers<CallToolResult>>()
@@ -109,7 +114,7 @@ export async function start(input: {
     // OpenCode's tools check permission themselves when they run.
     if (AntigravityNativeTools.isTrusted(call.title, call.input, input.tools))
       return AntigravityPermission.response(request, "allow")
-    if (!input.permit) return AntigravityPermission.response(request, "reject")
+    if (!input.permit || active.noTools) return AntigravityPermission.response(request, "reject")
     const decision = await input.permit(call, active.abort.signal).catch((): AntigravityPermission.Decision => "reject")
     if (active.abort.signal.aborted) return { outcome: { outcome: "cancelled" } }
     // Cancel after agy has the answer.
@@ -122,6 +127,16 @@ export async function start(input: {
       return Promise.resolve({
         isError: true,
         content: [{ type: "text", text: "OpenCode is not running a turn, so this tool call was not run." }],
+      })
+    if (turn.noTools)
+      return Promise.resolve({
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: "OpenCode has disabled tools for this turn, so this call was not run. Reply with text only.",
+          },
+        ],
       })
     const id = `antigravity_${crypto.randomUUID()}`
     const result = Promise.withResolvers<CallToolResult>()
@@ -166,7 +181,7 @@ export async function start(input: {
     ended = true
   })
 
-  function begin(prompt: ContentBlock[]) {
+  function begin(prompt: ContentBlock[], options: { readonly noTools?: boolean } = {}) {
     if (ignored) throw ignored
     if (ended || stopping) throw new Error("The Antigravity session has stopped")
     if (turn && !turn.finished) throw new Error("Antigravity is still finishing the previous turn")
@@ -175,9 +190,11 @@ export async function start(input: {
       abort: new AbortController(),
       drained: Promise.withResolvers<void>(),
       finished: false,
+      noTools: options.noTools ?? false,
     }
     turn = active
     open.clear()
+    usage.begin()
     const settle = () => {
       active.finished = true
       active.drained.resolve()
@@ -218,7 +235,8 @@ export async function start(input: {
     while (true) {
       const event = active.events.shift()
       if (event) {
-        emit(event)
+        const observed = usage.observe(event)
+        emit(event.type === "done" ? { ...event, usage: observed } : event)
         if (event.type === "mcp") called.push(event.id)
         if (event.type === "done") return []
         continue
@@ -230,7 +248,7 @@ export async function start(input: {
         continue
       }
       if (await wait(active, BOUNDARY_MS)) continue
-      emit({ type: "boundary" })
+      emit({ type: "boundary", usage: usage.observe({ type: "boundary" }) })
       return called
     }
   }
@@ -293,6 +311,10 @@ export async function start(input: {
       await AntigravityACP.setEffort(agy, state, effort)
     },
     begin,
+    // For a turn already running, whose waiting calls are about to get their results
+    disableTools() {
+      if (turn) turn.noTools = true
+    },
     readStep,
     resolve,
     cancel,
